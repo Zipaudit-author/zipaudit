@@ -15,7 +15,7 @@ import (
     "time"
 )
 
-const version = "6.1.0"
+const version = "6.2.0"
 
 // ANSI console colors rely on ENABLE_VIRTUAL_TERMINAL_PROCESSING (same bit used by Windows Terminal / ConHost). The stdlib exports GetConsoleMode but not SetConsoleMode, so we load it from kernel32 with LoadLibrary/GetProcAddress and call it through SyscallN - all pure Go standard library calls (syscall package only) on native Windows; other platforms simply never reach this code path at runtime unless the OS is windows.
 const vtAnsiProcessing = 0x0004 // ENABLE_VIRTUAL_TERMINAL_PROCESSING mode bit for a console handle
@@ -64,6 +64,71 @@ func enableAnsiColors() bool {
     return true
 }
 
+// Live progress counter & frozen elapsed scan timer (v6.2.0)
+var itemsProcessed int
+var lastProgress time.Time
+var scanStart time.Time
+var scanElapsed time.Duration
+var progressActive bool
+const statusWidth = 78
+
+func isInteractiveConsole() bool {
+    info, err := os.Stdout.Stat()
+    return err == nil && (info.Mode() & os.ModeCharDevice) != 0
+}
+
+// truncatedName returns name shortened so that the whole status line fits within statusWidth characters; ASCII-safe ellipsis is used when truncating.
+func truncatedName(prefixLen int, name string) string {
+    r := []rune(name)
+    maxLen := statusWidth - prefixLen
+    if maxLen < 1 {
+        return ""
+    }
+    if len(r) <= maxLen {
+        return string(r)
+    }
+    if maxLen <= 3 {
+        return string(r[:maxLen])
+    }
+    return string(r[:maxLen-3]) + "..."
+}
+
+func statusLine() string {
+    prefix := fmt.Sprintf("Scanning: %d items | %ss | ", itemsProcessed, int(time.Since(scanStart).Seconds()))
+    line := prefix + truncatedName(len(prefix), lastItemLabel)
+    if len([]rune(line)) < statusWidth {
+        line += strings.Repeat(" ", statusWidth-len([]rune(line)))
+    } else if len([]rune(line)) > statusWidth {
+        cut := []rune(line)[:statusWidth]
+        line = string(cut)
+    }
+    return "\r" + line
+}
+
+var lastItemLabel string
+
+// reportProgress increments the item count for one processed file/archive and, when interactive (and not -no-progress), writes a single-line in-place status update at most once every 100ms.
+func reportProgress(label string) {
+    lastItemLabel = label
+    itemsProcessed++
+    if !progressActive {
+        return
+    }
+    now := time.Now()
+    if now.Sub(lastProgress) < 100*time.Millisecond && itemsProcessed > 1 {
+        return
+    }
+    lastProgress = now
+    fmt.Print(statusLine())
+}
+
+func clearStatusLine() {
+    if !progressActive {
+        return
+    }
+    fmt.Print("\r" + strings.Repeat(" ", statusWidth) + "\r")
+}
+
 // maxMinorDifferenceBytes is the total byte budget for a change to count as a minor difference (<= 51200 bytes).
 const maxMinorDifferenceBytes = 51200
 
@@ -93,9 +158,11 @@ func main() {
     noPauseFlag := flag.Bool("no-pause", false, "do not wait for Enter before exiting (useful in scripts)")
     noColorFlag := flag.Bool("no-color", false, "disable ANSI color codes and emit plain uncolored text")
     quarantineFlag := flag.Bool("quarantine", false, "automatically move 100% identical extracted folders into a Dupes found <timestamp> subfolder without prompting")
+    noProgressFlag := flag.Bool("no-progress", false, "disable live progress counter and frozen elapsed scan timer display")
     flag.Parse()
     disablePause = *noPauseFlag
     useColor = !*noColorFlag && enableAnsiColors()
+    progressActive = isInteractiveConsole() && !*noProgressFlag
 
     if *showVersion {
         fmt.Printf("zipaudit v%s\n", version)
@@ -103,7 +170,7 @@ func main() {
     }
 
     root := *target
-    // Direct Windows Drag-and-Drop Support: dragging any folder onto zipaudit-v6.1.exe
+    // Direct Windows Drag-and-Drop Support: dragging any folder onto zipaudit-v6.2.exe
     // passes the dropped path as a positional argument after flag parsing, so set it directly here.
     if flag.NArg() > 0 {
         root = flag.Arg(0)
@@ -117,6 +184,8 @@ func main() {
         fatal(fmt.Errorf("target %s is not a directory: %v", absRoot, err))
     }
 
+    itemsProcessed = 0
+    scanStart = time.Now()
     entries, err := os.ReadDir(absRoot)
     if err != nil {
         fatal(err)
@@ -139,12 +208,15 @@ func main() {
 
     fmt.Printf("zipaudit %s scanning: %s\n\n=== Duplicate zip files (by SHA-256) ===\n", version, absRoot)
     if len(zips) == 0 {
+        clearStatusLine()
         fmt.Print("no .zip files found at top level of target.\n\n")
     } else {
         hashes := map[string][]string{} // hash -> zip paths
         for _, z := range zips {
             h, err := fileHash(z)
+            reportProgress(filepath.Base(z)) // count each archived/hashed item (v6.2.0 live progress counter)
             if err != nil {
+                clearStatusLine()
                 fmt.Print(red(fmt.Sprintf("  ERROR hashing %s: %v\n", z, err)))
                 continue
             }
@@ -154,20 +226,24 @@ func main() {
         for h, ps := range hashes {
             if len(ps) > 1 {
                 anyDupes = true
+                clearStatusLine()
                 fmt.Printf("DUPLICATE: %s\n", h)
                 for _, p := range ps {
                     rel, _ := filepath.Rel(absRoot, p)
+                    clearStatusLine()
                     fmt.Printf("  - %s\n", rel)
                 }
             }
         }
         if !anyDupes {
+            clearStatusLine()
             fmt.Println("No duplicate zip files (all hashes unique).")
         } else {
             // Report which to keep: first path alphabetically = suggested keeper.
             for _, ps := range hashes {
                 if len(ps) > 1 {
                     sort.Strings(ps)
+                    clearStatusLine()
                     fmt.Printf("  Suggested keeper per group: %s\n", relOf(absRoot, ps[0]))
                 }
             }
@@ -186,9 +262,11 @@ func main() {
         anyPairs = true
         relZip, _ := filepath.Rel(absRoot, z)
         relFolder, _ := filepath.Rel(absRoot, folderAbs)
+        clearStatusLine()
         fmt.Printf("\n%s vs folder %s\n", relZip, relFolder)
         zipFiles, err := readZipContents(z)
         if err != nil {
+            clearStatusLine()
             fmt.Print(red(fmt.Sprintf("  ERROR reading zip: %v\n", err)))
             continue
         }
@@ -206,18 +284,23 @@ func main() {
             unwrappedFolder = true
         }
         if unwrappedZip {
+            clearStatusLine()
             fmt.Print(yellow(fmt.Sprintf("  NOTE: zip side nested wrapper '%s' detected and stripped independently; comparison uses inner files only\n", base)))
         }
         if unwrappedFolder {
+            clearStatusLine()
             fmt.Print(yellow(fmt.Sprintf("  NOTE: folder side nested wrapper '%s' detected and stripped independently; comparison uses inner files only\n", base)))
         }
         analysis := analyzeDifferences(zipFiles, folderFiles)
         if len(analysis.reasons) == 0 {
+            clearStatusLine()
             fmt.Print(green(fmt.Sprintf("  RESULT: contents identical (relative paths + sizes + hashes match; no extra files in folder)\n")))
+            clearStatusLine()
             fmt.Print(green(fmt.Sprintf("  RECOMMENDATION: Delete folder (extracted version is identical to zip).\n")))
             quarantineCandidates = append(quarantineCandidates, folderAbs) // track exact-match candidates for optional relocation (v6.0.0)
         } else {
             for _, r := range analysis.reasons {
+                clearStatusLine()
                 fmt.Printf("  - %s\n", r)
             }
             missingBytes := int64(0)
@@ -236,16 +319,24 @@ func main() {
             isMinorIniExtraOnly := analysis.modifiedCount == 0 && len(analysis.missing) == 0 && len(analysis.extra) >= 1 && len(analysis.extra) <= 2 && extraBytes <= maxMinorDifferenceBytes && allIniExtra
             isMinorExtraOnly := analysis.modifiedCount == 0 && len(analysis.missing) == 0 && len(analysis.extra) >= 1 && len(analysis.extra) <= 2 && extraBytes <= maxMinorDifferenceBytes
             if isMinorMissingOnly {
+                clearStatusLine()
                 fmt.Print(yellow(fmt.Sprintf("  RESULT: minor difference (only small file(s) missing from folder)\n")))
-            fmt.Print(yellow(fmt.Sprintf("  RECOMMENDATION: Safe to delete folder if missing file(s) are unneeded.\n")))
+                clearStatusLine()
+                fmt.Print(yellow(fmt.Sprintf("  RECOMMENDATION: Safe to delete folder if missing file(s) are unneeded.\n")))
             } else if isMinorIniExtraOnly {
+                clearStatusLine()
                 fmt.Print(yellow(fmt.Sprintf("  RESULT: minor difference (only small .ini config file(s) added in folder)\n")))
+                clearStatusLine()
                 fmt.Print(yellow(fmt.Sprintf("  RECOMMENDATION: Safe to delete folder if generated .ini settings are unneeded (or back up .ini first).\n")))
             } else if isMinorExtraOnly {
+                clearStatusLine()
                 fmt.Print(yellow(fmt.Sprintf("  RESULT: minor difference (only small extra file(s) in folder)\n")))
+                clearStatusLine()
                 fmt.Print(yellow(fmt.Sprintf("  RECOMMENDATION: Safe to delete folder if extra file(s) are unneeded.\n")))
             } else {
+                clearStatusLine()
                 fmt.Print(red(fmt.Sprintf("  RESULT: contents differ (missing/added/modified or extra files in folder)\n")))
+                clearStatusLine()
                 fmt.Print(red(fmt.Sprintf("  RECOMMENDATION: Keep folder (extracted version has changes; review zip before deleting).\n")))
             }
         }
@@ -254,11 +345,18 @@ func main() {
         fmt.Println("No zip/folder name pairs found (expected e.g. X.zip next to folder X).")
     }
 
+    // Live progress machinery (v6.2.0): clear the in-place status line and freeze+print elapsed scan time before final output
+    clearStatusLine()
+    scanElapsed = time.Since(scanStart)
+    fmt.Printf("Scan completed in %v.\n\n", scanElapsed)
+
     // v6.0.0 optional safe quarantine relocation of exact-match extracted folders
     if len(quarantineCandidates) > 0 {
         ts := time.Now().Format("20060102-150405")
         proceed := *quarantineFlag // -quarantine skips prompt entirely (v6.0.0)
         if !proceed && !disablePause {
+            clearStatusLine() // v6.2.0: no live status line may linger on the prompt frame (and any reprint overlaps cleanly)
+            scanElapsed = time.Since(scanStart) // freeze Elapsed before waiting for user input (v6.2.0) so the timer does not inflate during [y/N] wait, even if earlier summary print used an unfrozen snapshot
             fmt.Printf("Move %d identical folder(s) to \"Dupes found %s\"? [y/N]: ", len(quarantineCandidates), ts)
             line, _ := bufio.NewReader(os.Stdin).ReadBytes('\n')
             answer := strings.ToLower(strings.TrimSpace(string(line)))
@@ -284,7 +382,7 @@ func main() {
         }
     }
 
-    fmt.Println("\nNothing deleted or moved by this report except optional v6.1.0 quarantine relocation (strict dry-run unless -quarantine is set or interactive [y/N] approval is given) -- zero deletions, v6.1.0.")
+    fmt.Println("\nNothing deleted or moved by this report except optional v6.1.0 quarantine relocation (strict dry-run unless -quarantine is set or interactive [y/N] approval is given) -- zero deletions, v6.2.0.")
     pauseIfNeeded()
 }
 
@@ -311,6 +409,7 @@ func collectFolder(folderAbs string, _ string, out map[string]fileInfo) {
         if info.IsDir() {
             return nil
         }
+        reportProgress(rel) // count each folder file processed in the comparison hashing pass (v6.2.0)
         h, err := sha256File(p)
         if err != nil {
             out[key] = fileInfo{size: info.Size(), hash: "ERROR"}
@@ -397,6 +496,7 @@ func readZipContents(path string) (map[string]fileInfo, error) {
         if len(key) == 0 || f.FileInfo().IsDir() {
             continue
         }
+        reportProgress(f.Name) // count each zip file processed in the comparison hashing pass (v6.2.0)
         rc, err := f.Open()
         if err != nil {
             return nil, err
