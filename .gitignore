@@ -1,0 +1,6 @@
+# Compiled binaries
+*.exe
+
+# Local test archives and quarantine folders
+Dupes found */
+test*/
