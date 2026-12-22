@@ -1,5 +1,4 @@
 package main
-
 import (
     "archive/zip"
     "bufio"
@@ -14,14 +13,12 @@ import (
     "syscall"
     "time"
 )
-
-const version = "6.2.0"
-
+import "runtime" // required only on native Windows to pin the OS thread for COM inside folder picker (same pattern family as enableAnsiColors via syscall); pure Go standard library import - no external packages
+import "unsafe"   // for unsafe pointer/struct passing through SyscallN, same style already used by this tool's native Windows code
+const version = "7.0.0"
 // ANSI console colors rely on ENABLE_VIRTUAL_TERMINAL_PROCESSING (same bit used by Windows Terminal / ConHost). The stdlib exports GetConsoleMode but not SetConsoleMode, so we load it from kernel32 with LoadLibrary/GetProcAddress and call it through SyscallN - all pure Go standard library calls (syscall package only) on native Windows; other platforms simply never reach this code path at runtime unless the OS is windows.
 const vtAnsiProcessing = 0x0004 // ENABLE_VIRTUAL_TERMINAL_PROCESSING mode bit for a console handle
-
 var useColor bool
-
 func wrap(colorCode string, text string) string {
     if !useColor || colorCode == "" {
         return text
@@ -31,7 +28,6 @@ func wrap(colorCode string, text string) string {
 func green(text string) string  { return wrap("32", text) }
 func yellow(text string) string { return wrap("33", text) }
 func red(text string) string    { return wrap("31", text) }
-
 // enableAnsiColors reports whether stdout is an interactive console capable of rendering ANSI codes. When it succeeds, the ENABLE_VIRTUAL_TERMINAL_PROCESSING bit is turned on for os.Stdout's console handle and useColor becomes true; otherwise output stays plain uncolored text. Any failure along the way silently falls back to plain mode (this tool never deletes files regardless).
 func enableAnsiColors() bool {
     // Native Windows target only (this workspace produces the tool for this host's platform); GetConsoleMode/SetConsoleMode use kernel32 through LoadLibrary + SyscallN so no external packages are needed.
@@ -63,7 +59,69 @@ func enableAnsiColors() bool {
     useColor = true
     return true
 }
+type browseInfoW struct {
+    hwndOwner      uintptr
+    pidlRoot       uintptr
+    pszDisplayName *uint16
+    lpszTitle      *uint16
+    ulFlags        uint32
+    lpfn           uintptr
+    lParam         uintptr
+    iImage         int32
+}
 
+func pickFolderDialog() (string, bool) {
+    runtime.LockOSThread()
+    defer runtime.UnlockOSThread()
+
+    ole32, err := syscall.LoadLibrary("ole32.dll")
+    if err == nil && ole32 != 0 {
+        if coInit, err := syscall.GetProcAddress(ole32, "CoInitializeEx"); err == nil && coInit != 0 {
+            syscall.SyscallN(coInit, 0, 0x2) // COINIT_APARTMENTTHREADED
+            if coUninit, err := syscall.GetProcAddress(ole32, "CoUninitialize"); err == nil && coUninit != 0 {
+                defer syscall.SyscallN(coUninit)
+            }
+        }
+    }
+
+    shell32, err := syscall.LoadLibrary("shell32.dll")
+    if err != nil || shell32 == 0 {
+        return "", false
+    }
+    browseProc, err := syscall.GetProcAddress(shell32, "SHBrowseForFolderW")
+    if err != nil || browseProc == 0 {
+        return "", false
+    }
+    pathProc, err := syscall.GetProcAddress(shell32, "SHGetPathFromIDListW")
+    if err != nil || pathProc == 0 {
+        return "", false
+    }
+
+    title, _ := syscall.UTF16PtrFromString("Select folder for zipaudit to scan")
+    displayBuf := make([]uint16, 260)
+    bi := browseInfoW{
+        pszDisplayName: &displayBuf[0],
+        lpszTitle:      title,
+        ulFlags:        0x0041, // BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
+    }
+
+    pidl, _, _ := syscall.SyscallN(browseProc, uintptr(unsafe.Pointer(&bi)))
+    if pidl == 0 {
+        return "", false
+    }
+    if ole32 != 0 {
+        if coFree, err := syscall.GetProcAddress(ole32, "CoTaskMemFree"); err == nil && coFree != 0 {
+            defer syscall.SyscallN(coFree, pidl)
+        }
+    }
+
+    pathBuf := make([]uint16, 32768)
+    ok, _, _ := syscall.SyscallN(pathProc, pidl, uintptr(unsafe.Pointer(&pathBuf[0])))
+    if ok == 0 {
+        return "", false
+    }
+    return syscall.UTF16ToString(pathBuf), true
+}
 // Live progress counter & frozen elapsed scan timer (v6.2.0)
 var itemsProcessed int
 var lastProgress time.Time
@@ -71,12 +129,10 @@ var scanStart time.Time
 var scanElapsed time.Duration
 var progressActive bool
 const statusWidth = 78
-
 func isInteractiveConsole() bool {
     info, err := os.Stdout.Stat()
     return err == nil && (info.Mode() & os.ModeCharDevice) != 0
 }
-
 // truncatedName returns name shortened so that the whole status line fits within statusWidth characters; ASCII-safe ellipsis is used when truncating.
 func truncatedName(prefixLen int, name string) string {
     r := []rune(name)
@@ -92,9 +148,8 @@ func truncatedName(prefixLen int, name string) string {
     }
     return string(r[:maxLen-3]) + "..."
 }
-
 func statusLine() string {
-    prefix := fmt.Sprintf("Scanning: %d items | %ss | ", itemsProcessed, int(time.Since(scanStart).Seconds()))
+    prefix := fmt.Sprintf("Scanning: %d items | %ds | ", itemsProcessed, int(time.Since(scanStart).Seconds()))
     line := prefix + truncatedName(len(prefix), lastItemLabel)
     if len([]rune(line)) < statusWidth {
         line += strings.Repeat(" ", statusWidth-len([]rune(line)))
@@ -104,9 +159,7 @@ func statusLine() string {
     }
     return "\r" + line
 }
-
 var lastItemLabel string
-
 // reportProgress increments the item count for one processed file/archive and, when interactive (and not -no-progress), writes a single-line in-place status update at most once every 100ms.
 func reportProgress(label string) {
     lastItemLabel = label
@@ -121,19 +174,15 @@ func reportProgress(label string) {
     lastProgress = now
     fmt.Print(statusLine())
 }
-
 func clearStatusLine() {
     if !progressActive {
         return
     }
     fmt.Print("\r" + strings.Repeat(" ", statusWidth) + "\r")
 }
-
 // maxMinorDifferenceBytes is the total byte budget for a change to count as a minor difference (<= 51200 bytes).
 const maxMinorDifferenceBytes = 51200
-
 var disablePause bool
-
 func pauseIfNeeded() {
     if disablePause {
         return
@@ -141,7 +190,6 @@ func pauseIfNeeded() {
     fmt.Println("Press Enter to exit...")
     bufio.NewReader(os.Stdin).ReadBytes('\n')
 }
-
 func fatal(err error) {
     if err != nil {
         fmt.Fprintln(os.Stderr, "zipaudit: error:", err)
@@ -151,7 +199,6 @@ func fatal(err error) {
     pauseIfNeeded()
     os.Exit(1)
 }
-
 func main() {
     target := flag.String("target", ".", "directory to inspect (top-level zips and same-name folders inside it)")
     showVersion := flag.Bool("version", false, "print version and exit")
@@ -160,20 +207,32 @@ func main() {
     quarantineFlag := flag.Bool("quarantine", false, "automatically move 100% identical extracted folders into a Dupes found <timestamp> subfolder without prompting")
     noProgressFlag := flag.Bool("no-progress", false, "disable live progress counter and frozen elapsed scan timer display")
     flag.Parse()
+    targetExplicit := false
+    flag.Visit(func(f *flag.Flag) {
+        if f.Name == "target" {
+            targetExplicit = true
+        }
+    })
+    var root string
+    if flag.NArg() > 0 {
+        // Direct Windows Drag-and-Drop Support: dragging any folder onto the exe passes the dropped path as a positional argument after flag parsing, so set it directly here.
+        root = flag.Arg(0)
+    } else if !targetExplicit && !*showVersion {
+        picked, ok := pickFolderDialog()
+        if !ok {
+            fmt.Println("Folder selection cancelled.")
+            return
+        }
+        root = picked
+    } else {
+        root = *target
+    }
     disablePause = *noPauseFlag
     useColor = !*noColorFlag && enableAnsiColors()
     progressActive = isInteractiveConsole() && !*noProgressFlag
-
     if *showVersion {
         fmt.Printf("zipaudit v%s\n", version)
         return
-    }
-
-    root := *target
-    // Direct Windows Drag-and-Drop Support: dragging any folder onto zipaudit-v6.2.exe
-    // passes the dropped path as a positional argument after flag parsing, so set it directly here.
-    if flag.NArg() > 0 {
-        root = flag.Arg(0)
     }
     absRoot, err := filepath.Abs(root)
     if err != nil {
@@ -183,14 +242,12 @@ func main() {
     if err != nil || !info.IsDir() {
         fatal(fmt.Errorf("target %s is not a directory: %v", absRoot, err))
     }
-
     itemsProcessed = 0
     scanStart = time.Now()
     entries, err := os.ReadDir(absRoot)
     if err != nil {
         fatal(err)
     }
-
     zips := []string{}
     foldersByName := map[string]string{} // lowercase folder name -> abs path
     for _, e := range entries {
@@ -205,7 +262,6 @@ func main() {
         }
     }
     sort.Strings(zips)
-
     fmt.Printf("zipaudit %s scanning: %s\n\n=== Duplicate zip files (by SHA-256) ===\n", version, absRoot)
     if len(zips) == 0 {
         clearStatusLine()
@@ -249,7 +305,6 @@ func main() {
             }
         }
     }
-
     fmt.Println("\n=== Zip vs same-name folder (one file set comparison per zip/folder pair) ===")
     anyPairs := false
     quarantineCandidates := []string{} // abs paths of exact-match folders (v6.0.0)
@@ -344,12 +399,10 @@ func main() {
     if !anyPairs {
         fmt.Println("No zip/folder name pairs found (expected e.g. X.zip next to folder X).")
     }
-
     // Live progress machinery (v6.2.0): clear the in-place status line and freeze+print elapsed scan time before final output
     clearStatusLine()
     scanElapsed = time.Since(scanStart)
     fmt.Printf("Scan completed in %v.\n\n", scanElapsed)
-
     // v6.0.0 optional safe quarantine relocation of exact-match extracted folders
     if len(quarantineCandidates) > 0 {
         ts := time.Now().Format("20060102-150405")
@@ -381,16 +434,13 @@ func main() {
             }
         }
     }
-
-    fmt.Println("\nNothing deleted or moved by this report except optional v6.1.0 quarantine relocation (strict dry-run unless -quarantine is set or interactive [y/N] approval is given) -- zero deletions, v6.2.0.")
+    fmt.Println("\nNothing deleted or moved by this report except optional v6.1.0 quarantine relocation (strict dry-run unless -quarantine is set or interactive [y/N] approval is given) -- zero deletions, v7.0.0.")
     pauseIfNeeded()
 }
-
 type fileInfo struct {
     size int64
     hash string
 }
-
 func relOf(absRoot, path string) string {
     rel, err := filepath.Rel(absRoot, path)
     if err != nil {
@@ -398,7 +448,6 @@ func relOf(absRoot, path string) string {
     }
     return rel
 }
-
 func collectFolder(folderAbs string, _ string, out map[string]fileInfo) {
     filepath.Walk(folderAbs, func(p string, info os.FileInfo, err error) error {
         if err != nil {
@@ -419,7 +468,6 @@ func collectFolder(folderAbs string, _ string, out map[string]fileInfo) {
         return nil
     })
 }
-
 func stripSingleTopLevelFolder(files map[string]fileInfo, wrapper string) (map[string]fileInfo, bool) {
     // If every key lives under a single top-level folder whose name matches the zip/folder base name,
     // treat that redundant wrapper as removable and return paths relative to its inner content.
@@ -447,14 +495,12 @@ func stripSingleTopLevelFolder(files map[string]fileInfo, wrapper string) (map[s
     }
     return out, true
 }
-
 type diffAnalysis struct {
     reasons       []string
     missing       map[string]int64 // key -> zip size for files absent from folder
     extra         map[string]int64 // key -> folder size for files only in folder
     modifiedCount int               // files present on both sides whose size/hash differs
 }
-
 func analyzeDifferences(zipFiles map[string]fileInfo, folder map[string]fileInfo) diffAnalysis {
     out := diffAnalysis{missing: map[string]int64{}, extra: map[string]int64{}}
     var reasons []string
@@ -483,7 +529,6 @@ func analyzeDifferences(zipFiles map[string]fileInfo, folder map[string]fileInfo
     out.reasons = reasons
     return out
 }
-
 func readZipContents(path string) (map[string]fileInfo, error) {
     r, err := zip.OpenReader(path)
     if err != nil {
@@ -524,7 +569,6 @@ func readZipContents(path string) (map[string]fileInfo, error) {
     }
     return out, nil
 }
-
 func sha256File(path string) (string, error) {
     f, err := os.Open(path)
     if err != nil {
@@ -538,6 +582,4 @@ func sha256File(path string) (string, error) {
     }
     return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
-
 func fileHash(path string) (string, error) { return sha256File(path) }
-

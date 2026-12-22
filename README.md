@@ -6,9 +6,20 @@ A standalone, zero-dependency Windows CLI utility that identifies duplicate `.zi
 > **Strictly non-destructive by design.** `zipaudit` contains **zero deletion logic**. It acts strictly as an identifier and organizer: 100% identical extracted folders are only moved into a timestamped `Dupes found YYYYMMDD-HHMMSS` subfolder after explicit confirmation (or `-quarantine`). Once quarantined, you decide whether to keep them or delete the folder yourself. Higher-risk automation (Recycle Bin removal, permanent deletion, or third-party drive-wiping integrations) is intentionally kept out of `zipaudit` and would live in a separate dedicated tool if demand is ever there.
 
 > [!NOTE]
-> **Built almost entirely with AI (with human direction and testing).** Roughly 95%+ of the code and documentation was written iteratively by a local LLM (`Inkling-2-Mini` via `Strata`) with architectural review and code audits via `Google AI`, directed and tested on Windows 10 by a human. If you do not trust or want AI-written utilities, you can audit `main.go` directly (single file, Go standard library only) or simply walk on by.
+> **Built almost entirely with AI (with human direction and testing).** Roughly 95%+ of the code and documentation was written iteratively by a local LLM (`Inkling-2-Mini` via `Strata`) with architectural review and code audits via `Google AI`, directed and tested on Windows 10 by a human. If you do not trust or want AI-written utilities, you can audit `main.go` directly (single file, Go standard library only) or simply move on to another project.
 
-Current version: `6.2.0`
+> [!TIP]
+> **Integrating `zipaudit` into your own project or toolset?** Completely optional and non-binding under the MIT License, of course, but if you find this tool useful enough to build into your own scripts, workflow, or project, please drop a quick note in Discussions or Issues to let me know. I'd genuinely appreciate hearing that this human-directed, albeit mostly AI-built utility came in handy!
+
+Current version: `7.0.0`
+
+---
+
+## Common Use Cases
+
+- **Mod & Asset Archive Clutter:** Clean up `Downloads` or staging folders full of downloaded game mods, 3D assets, or audio packs where both `ModName.zip` and the extracted `ModName\` folder sit side by side—while automatically sparing folders where you edited a `.ini` or config file.
+- **Repeat Downloads & Renamed Copies:** Catch identical `.zip` files downloaded multiple times under different filenames (for example, `pack.zip` vs `pack (1).zip`) via SHA-256 hash comparison.
+- **Safe Pre-Delete Triage:** Quarantine 100% unmodified extracted folders into a single timestamped `Dupes found` folder so you can verify everything works before permanently deleting anything yourself.
 
 ---
 
@@ -27,11 +38,14 @@ To keep `zipaudit` fast, predictable, and safe to run against large archive coll
 ## Quick Start
 
 ### Option 1: Run the Prebuilt Windows Binary
-1. Download `zipaudit-v6.2.exe` from the **Releases** page.
-2. **Drag and drop** any folder directly onto `zipaudit-v6.2.exe` in Windows Explorer, **or** run it from PowerShell / Command Prompt:
-   ```powershell
-   .\zipaudit-v6.2.exe "D:\Path\To\Archives"
-   ```
+1. Download `zipaudit-v7.0.exe` from the **Releases** page.
+2. Choose whichever launch method fits best:
+   - **Double-click `zipaudit-v7.0.exe`:** Opens a native Windows folder picker dialog so you can choose a directory without opening a terminal (cancelling exits cleanly).
+   - **Drag and drop:** Drag any folder directly onto `zipaudit-v7.0.exe` in Windows Explorer to scan it immediately.
+   - **Command line (PowerShell / Command Prompt):**
+     ```powershell
+     .\zipaudit-v7.0.exe "D:\Path\To\Archives"
+     ```
 3. Review the color-coded summary and answer `[y/N]` if 100% identical extracted folders are eligible for quarantine.
 
 *(Note on Windows SmartScreen: Because this is an unsigned hobby binary compiled locally with Go, Windows Defender SmartScreen may show an "Unknown publisher" prompt on first run. If you prefer not to bypass SmartScreen, inspect `main.go` and compile it yourself in 2 seconds using Option 2.)*
@@ -39,7 +53,7 @@ To keep `zipaudit` fast, predictable, and safe to run against large archive coll
 ### Option 2: Build from Source
 Requires Go 1.21+ on Windows:
 ```powershell
-go build -o zipaudit-v6.2.exe .
+go build -o zipaudit-v7.0.exe .
 ```
 
 ---
@@ -48,11 +62,12 @@ go build -o zipaudit-v6.2.exe .
 
 | Flag | Description |
 | :--- | :--- |
-| `-target <path>` | Target directory to scan (optional if passed as a positional drag-and-drop argument; defaults to `.`). |
+| `-target <path>` | Target directory to scan (skips the folder picker dialog; optional if passed as a positional drag-and-drop argument). |
 | `-quarantine` | Automatically move 100% identical extracted folders into `Dupes found YYYYMMDD-HHMMSS` without prompting. |
 | `-no-color` | Disable ANSI console color output. |
 | `-no-progress` | Disable the live progress counter and frozen elapsed scan timer display. |
 | `-no-pause` | Skip the `Press Enter to exit...` prompt when launched outside an interactive terminal. |
+| `-version` | Print the current version and exit immediately. |
 
 ---
 
