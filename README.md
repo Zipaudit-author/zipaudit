@@ -8,7 +8,7 @@ A standalone, zero-dependency Windows CLI utility that identifies duplicate `.zi
 > [!NOTE]
 > **Built almost entirely with AI (with human direction and testing).** Roughly 95%+ of the code and documentation was written iteratively by a local LLM (`Inkling-2-Mini` via `Strata`) with architectural review and code audits via `Google AI`, directed and tested on Windows 10 by a human. If you do not trust or want AI-written utilities, you can audit `main.go` directly (single file, Go standard library only) or simply walk on by.
 
-Current version: `6.1.0`
+Current version: `6.2.0`
 
 ---
 
@@ -27,10 +27,10 @@ To keep `zipaudit` fast, predictable, and safe to run against large archive coll
 ## Quick Start
 
 ### Option 1: Run the Prebuilt Windows Binary
-1. Download `zipaudit-v6.1.exe` from the **Releases** page.
-2. **Drag and drop** any folder directly onto `zipaudit-v6.1.exe` in Windows Explorer, **or** run it from PowerShell / Command Prompt:
+1. Download `zipaudit-v6.2.exe` from the **Releases** page.
+2. **Drag and drop** any folder directly onto `zipaudit-v6.2.exe` in Windows Explorer, **or** run it from PowerShell / Command Prompt:
    ```powershell
-   .\zipaudit-v6.1.exe "D:\Path\To\Archives"
+   .\zipaudit-v6.2.exe "D:\Path\To\Archives"
    ```
 3. Review the color-coded summary and answer `[y/N]` if 100% identical extracted folders are eligible for quarantine.
 
@@ -39,7 +39,7 @@ To keep `zipaudit` fast, predictable, and safe to run against large archive coll
 ### Option 2: Build from Source
 Requires Go 1.21+ on Windows:
 ```powershell
-go build -o zipaudit-v6.1.exe .
+go build -o zipaudit-v6.2.exe .
 ```
 
 ---
@@ -51,6 +51,7 @@ go build -o zipaudit-v6.1.exe .
 | `-target <path>` | Target directory to scan (optional if passed as a positional drag-and-drop argument; defaults to `.`). |
 | `-quarantine` | Automatically move 100% identical extracted folders into `Dupes found YYYYMMDD-HHMMSS` without prompting. |
 | `-no-color` | Disable ANSI console color output. |
+| `-no-progress` | Disable the live progress counter and frozen elapsed scan timer display. |
 | `-no-pause` | Skip the `Press Enter to exit...` prompt when launched outside an interactive terminal. |
 
 ---
