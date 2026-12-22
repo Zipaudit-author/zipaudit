@@ -1,21 +1,26 @@
 # zipaudit
 
-A standalone, zero-dependency Windows CLI utility that audits a folder for duplicate `.zip` archives and compares `.zip` files against same-named extracted folders before safely quarantining 100% identical folders.
+A standalone, zero-dependency Windows CLI utility that identifies duplicate `.zip` archives and compares `.zip` files against same-named extracted folders, moving 100% identical folders into a timestamped quarantine folder so you can review or delete them on your own terms.
 
-**Safety Guarantee:** `zipaudit` contains **zero deletion logic**. It never deletes files or folders. Identical extracted folders are only moved into a timestamped `Dupes found YYYYMMDD-HHMMSS` subfolder after explicit confirmation (or `-quarantine`).
+> [!IMPORTANT]
+> **Strictly non-destructive by design.** `zipaudit` contains **zero deletion logic**. It acts strictly as an identifier and organizer: 100% identical extracted folders are only moved into a timestamped `Dupes found YYYYMMDD-HHMMSS` subfolder after explicit confirmation (or `-quarantine`). Once quarantined, you decide whether to keep them or delete the folder yourself. Higher-risk automation (Recycle Bin removal, permanent deletion, or third-party drive-wiping integrations) is intentionally kept out of `zipaudit` and would live in a separate dedicated tool if demand is ever there.
+
+> [!NOTE]
+> **Built almost entirely with AI (with human direction and testing).** Roughly 95%+ of the code and documentation was written iteratively by a local LLM (`Inkling-2-Mini` via `Strata`) with architectural review and code audits via `Google AI`, directed and tested on Windows 10 by a human. If you do not trust or want AI-written utilities, you can audit `main.go` directly (single file, Go standard library only) or simply walk on by.
 
 Current version: `6.1.0`
 
 ---
 
-## Scope & Guardrails
+## Scope & Boundaries
 
-To keep this tool fast, predictable, and easy to audit, it intentionally enforces strict boundaries:
+To keep `zipaudit` fast, predictable, and safe to run against large archive collections, it enforces clear boundaries:
 
+- **Non-destructive quarantine only:** `zipaudit` will not add auto-delete, Recycle Bin removal, or drive-scrubbing features. Any higher-risk destructive workflows belong in a separate sister project rather than inside `zipaudit`.
 - **Standard `.zip` archives only:** Does not inspect `.7z`, `.rar`, or `.tar` archives.
 - **Single-level folder scan:** Scans the target directory only; does not recursively crawl nested subdirectories.
-- **Non-destructive quarantine only:** Only folders with **zero** differences (`0` missing, `0` extra, `0` modified files) are eligible to be moved. Any folder with even a minor `.ini` or `.txt` change is left untouched and flagged for manual review.
-- **No external dependencies:** Built 100% with the Go standard library (`archive/zip`, `crypto/sha256`, `syscall`, etc.).
+- **Strict quarantine threshold:** Only folders with **zero** differences (`0` missing, `0` extra, `0` modified files) are eligible to be moved. Any folder with even a minor `.ini` or `.txt` change is left untouched and flagged for manual review.
+- **Zero external dependencies:** Built 100% with the Go standard library (`archive/zip`, `crypto/sha256`, `syscall`, etc.).
 
 ---
 
@@ -65,14 +70,12 @@ go build -o zipaudit-v6.1.exe .
 
 ## Development & Credits
 
-This project was developed iteratively (~95%+ AI-assisted) as a practical local-AI coding experiment--built and tested on Windows 10 using local inference rather than hand-written boilerplate:
-
 - **Local LLM:** `Inkling-2-Mini` (`ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF`, `IQ3_S`) [Apache 2.0]
 - **Agent Harness:** `Strata` (`@earendil-works/pi-ai`) [MIT]
 - **Architecture & Code Audits:** `Google AI`
 - **Language & Runtime:** Go Standard Library [BSD-3-Clause]
 
-Bug reports, edge-case findings, and pull requests are welcome. Please keep the scope boundaries above in mind before proposing new archive formats or recursive deletion features.
+Bug reports and edge-case findings are welcome. Please keep **Scope & Boundaries** above in mind before opening feature requests.
 
 ---
 
