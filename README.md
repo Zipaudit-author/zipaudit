@@ -65,7 +65,7 @@ go build -o zipaudit-v6.1.exe .
 
 ## Development & Credits
 
-This project was developed iteratively (~95%+ AI-assisted) as a practical local-AI coding experiment?built and tested on Windows 10 using local inference rather than hand-written boilerplate:
+This project was developed iteratively (~95%+ AI-assisted) as a practical local-AI coding experiment--built and tested on Windows 10 using local inference rather than hand-written boilerplate:
 
 - **Local LLM:** `Inkling-2-Mini` (`ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF`, `IQ3_S`) [Apache 2.0]
 - **Agent Harness:** `Strata` (`@earendil-works/pi-ai`) [MIT]
@@ -78,4 +78,4 @@ Bug reports, edge-case findings, and pull requests are welcome. Please keep the 
 
 ## License
 
-Source code is licensed under the **MIT License** ? see the [`LICENSE`](LICENSE) file for details.
+Source code is licensed under the **MIT License** -- see the [`LICENSE`](LICENSE) file for details.
