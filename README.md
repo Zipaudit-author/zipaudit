@@ -11,7 +11,7 @@ A standalone, zero-dependency Windows CLI utility that identifies duplicate `.zi
 > [!TIP]
 > **Integrating `zipaudit` into your own project or toolset?** Completely optional and non-binding under the MIT License, of course, but if you find this tool useful enough to build into your own scripts, workflow, or project, please drop a quick note in Discussions or Issues to let me know. I'd genuinely appreciate hearing that this human-directed, albeit mostly AI-built utility came in handy!
 
-Current version: `7.0.0`
+Current version: `7.0.1`
 
 ---
 

@@ -2,11 +2,13 @@ package main
 import (
     "archive/zip"
     "bufio"
+    "context"
     "crypto/sha256"
     "flag"
     "fmt"
     "io"
     "os"
+    "os/signal"
     "path/filepath"
     "sort"
     "strings"
@@ -15,7 +17,7 @@ import (
 )
 import "runtime" // required only on native Windows to pin the OS thread for COM inside folder picker (same pattern family as enableAnsiColors via syscall); pure Go standard library import - no external packages
 import "unsafe"   // for unsafe pointer/struct passing through SyscallN, same style already used by this tool's native Windows code
-const version = "7.0.0"
+const version = "7.0.1"
 // ANSI console colors rely on ENABLE_VIRTUAL_TERMINAL_PROCESSING (same bit used by Windows Terminal / ConHost). The stdlib exports GetConsoleMode but not SetConsoleMode, so we load it from kernel32 with LoadLibrary/GetProcAddress and call it through SyscallN - all pure Go standard library calls (syscall package only) on native Windows; other platforms simply never reach this code path at runtime unless the OS is windows.
 const vtAnsiProcessing = 0x0004 // ENABLE_VIRTUAL_TERMINAL_PROCESSING mode bit for a console handle
 var useColor bool
@@ -242,7 +244,17 @@ func main() {
     if err != nil || !info.IsDir() {
         fatal(fmt.Errorf("target %s is not a directory: %v", absRoot, err))
     }
+    // v7.0.1 graceful early scan abort on Ctrl+C (os.Interrupt)
+    ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+    defer stop()
+    identicalSoFar := 0
     itemsProcessed = 0
+    // printEarlyAbort outputs the exact v7.0.1 cancellation summary line and preserves any existing pause-before-exit behavior so no files are moved or deleted on interrupt; main then returns normally (status code 0)
+    abortExit := func() {
+        clearStatusLine()
+        fmt.Printf("Scan cancelled early: %d items checked, %d identical folder(s) found so far; no files moved\n", itemsProcessed, identicalSoFar)
+        pauseIfNeeded()
+    }
     scanStart = time.Now()
     entries, err := os.ReadDir(absRoot)
     if err != nil {
@@ -269,6 +281,10 @@ func main() {
     } else {
         hashes := map[string][]string{} // hash -> zip paths
         for _, z := range zips {
+            if ctx != nil && ctx.Err() != nil { // v7.0.1 graceful early abort on Ctrl+C
+                abortExit()
+                return
+            }
             h, err := fileHash(z)
             reportProgress(filepath.Base(z)) // count each archived/hashed item (v6.2.0 live progress counter)
             if err != nil {
@@ -309,6 +325,10 @@ func main() {
     anyPairs := false
     quarantineCandidates := []string{} // abs paths of exact-match folders (v6.0.0)
     for _, z := range zips {
+        if ctx != nil && ctx.Err() != nil { // v7.0.1 graceful early abort on Ctrl+C
+            abortExit()
+            return
+        }
         base := strings.TrimSuffix(filepath.Base(z), filepath.Ext(z))
         folderAbs := foldersByName[strings.ToLower(base)]
         if folderAbs == "" {
@@ -319,14 +339,22 @@ func main() {
         relFolder, _ := filepath.Rel(absRoot, folderAbs)
         clearStatusLine()
         fmt.Printf("\n%s vs folder %s\n", relZip, relFolder)
-        zipFiles, err := readZipContents(z)
+        zipFiles, err := readZipContents(ctx, z)
+        if ctx != nil && ctx.Err() != nil { // v7.0.1 graceful early abort on Ctrl+C (do NOT print ERROR and do not move files)
+            abortExit()
+            return
+        }
         if err != nil {
             clearStatusLine()
             fmt.Print(red(fmt.Sprintf("  ERROR reading zip: %v\n", err)))
             continue
         }
         folderFiles := map[string]fileInfo{}
-        collectFolder(folderAbs, base, folderFiles) // keyed by relative path inside folder
+        collectFolder(ctx, folderAbs, base, folderFiles) // keyed by relative path inside folder; aborts promptly on Ctrl+C (v7.0.1)
+        if ctx != nil && ctx.Err() != nil { // v7.0.1 graceful early abort on Ctrl+C (do NOT move files or print final report)
+            abortExit()
+            return
+        }
         zipBaseName := strings.ToLower(strings.TrimSuffix(filepath.Base(z), filepath.Ext(z)))
         unwrappedZip := false
         if stripped, ok := stripSingleTopLevelFolder(zipFiles, zipBaseName); ok {
@@ -352,6 +380,7 @@ func main() {
             fmt.Print(green(fmt.Sprintf("  RESULT: contents identical (relative paths + sizes + hashes match; no extra files in folder)\n")))
             clearStatusLine()
             fmt.Print(green(fmt.Sprintf("  RECOMMENDATION: Delete folder (extracted version is identical to zip).\n")))
+            identicalSoFar++
             quarantineCandidates = append(quarantineCandidates, folderAbs) // track exact-match candidates for optional relocation (v6.0.0)
         } else {
             for _, r := range analysis.reasons {
@@ -402,7 +431,7 @@ func main() {
     // Live progress machinery (v6.2.0): clear the in-place status line and freeze+print elapsed scan time before final output
     clearStatusLine()
     scanElapsed = time.Since(scanStart)
-    fmt.Printf("Scan completed in %v.\n\n", scanElapsed)
+    fmt.Printf("Scan completed in %v.\n\n", scanElapsed.Round(10*time.Millisecond)) // v7.0.1 rounded elapsed timer display
     // v6.0.0 optional safe quarantine relocation of exact-match extracted folders
     if len(quarantineCandidates) > 0 {
         ts := time.Now().Format("20060102-150405")
@@ -434,7 +463,7 @@ func main() {
             }
         }
     }
-    fmt.Println("\nNothing deleted or moved by this report except optional v6.1.0 quarantine relocation (strict dry-run unless -quarantine is set or interactive [y/N] approval is given) -- zero deletions, v7.0.0.")
+    fmt.Println("\nNothing deleted or moved by this report except optional v6.1.0 quarantine relocation (strict dry-run unless -quarantine is set or interactive [y/N] approval is given) -- zero deletions, v7.0.1.")
     pauseIfNeeded()
 }
 type fileInfo struct {
@@ -448,8 +477,14 @@ func relOf(absRoot, path string) string {
     }
     return rel
 }
-func collectFolder(folderAbs string, _ string, out map[string]fileInfo) {
+func collectFolder(ctx context.Context, folderAbs string, _ string, out map[string]fileInfo) {
+    if ctx != nil && ctx.Err() != nil {
+        return // graceful early abort (v7.0.1): stop scanning promptly when interrupted
+    }
     filepath.Walk(folderAbs, func(p string, info os.FileInfo, err error) error {
+        if ctx != nil && ctx.Err() != nil {
+            return context.Canceled // abort walk promptly on Ctrl+C (v7.0.1 early scan abort)
+        }
         if err != nil {
             return nil // skip unreadable paths; reported implicitly as absent is acceptable for a report tool
         }
@@ -529,7 +564,10 @@ func analyzeDifferences(zipFiles map[string]fileInfo, folder map[string]fileInfo
     out.reasons = reasons
     return out
 }
-func readZipContents(path string) (map[string]fileInfo, error) {
+func readZipContents(ctx context.Context, path string) (map[string]fileInfo, error) {
+    if ctx != nil && ctx.Err() != nil {
+        return nil, context.Canceled // graceful early abort (v7.0.1): no file/folder moves on interrupt
+    }
     r, err := zip.OpenReader(path)
     if err != nil {
         return nil, err
@@ -537,6 +575,9 @@ func readZipContents(path string) (map[string]fileInfo, error) {
     defer r.Close()
     out := map[string]fileInfo{}
     for _, f := range r.File {
+        if ctx != nil && ctx.Err() != nil {
+            return nil, context.Canceled // graceful early abort (v7.0.1)
+        }
         key := strings.ToLower(strings.TrimRight(filepath.ToSlash(f.Name), "/"))
         if len(key) == 0 || f.FileInfo().IsDir() {
             continue
