@@ -46,13 +46,14 @@ To keep `zipaudit` fast, predictable, and safe to run against large archive coll
      ```powershell
      .\zipaudit-v7.0.exe "D:\Path\To\Archives"
      ```
-3. Review the color-coded summary and answer `[y/N]` if 100% identical extracted folders are eligible for quarantine.
+3. Review the color-coded summary and answer `[y/N]` if 100% identical extracted folders are eligible for quarantine. *(Need to stop a large scan early? Press `Ctrl+C` to cancel cleanly with a partial summary and zero files moved—single-key `Esc` cancellation is planned for a future update.)*
 
 *(Note on Windows SmartScreen: Because this is an unsigned hobby binary compiled locally with Go, Windows Defender SmartScreen may show an "Unknown publisher" prompt on first run. If you prefer not to bypass SmartScreen, inspect `main.go` and compile it yourself in 2 seconds using Option 2.)*
 
 ### Option 2: Build from Source
 Requires Go 1.21+ on Windows:
 ```powershell
+go test ./...
 go build -o zipaudit-v7.0.exe .
 ```
 
